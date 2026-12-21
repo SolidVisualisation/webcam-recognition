@@ -35,7 +35,7 @@
   // ---------- Settings that persist between visits ----------
   const settings = store.get('settings', {});
   const saveSettings = () => store.set('settings', settings);
-  for (const id of ['model', 'minScore', 'trails', 'faces', 'speak', 'subtitles', 'who', 'topic', 'email', 'phoneOn']) {
+  for (const id of ['model', 'minScore', 'trails', 'faces', 'speak', 'subtitles', 'who', 'topic', 'email', 'phoneOn', 'lipread']) {
     const el = $(id);
     if (settings[id] !== undefined) el.type === 'checkbox' ? (el.checked = settings[id]) : (el.value = settings[id]);
     el.addEventListener('change', () => { settings[id] = el.type === 'checkbox' ? el.checked : el.value; saveSettings(); });
@@ -48,7 +48,7 @@
   $('minScoreV').textContent = $('minScore').value + '%';
 
   // ---------- Object detector: YOLOv8 trained on Open Images V7 (601 classes) ----------
-  ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+  if (window.ort) ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
   const SIZE = 640;
   const sessions = {};
   let session = null, names = null, modelCfg = null, allowed = null;
@@ -335,6 +335,34 @@
     try { rec.start(); } catch { rec = null; }
   }
   $('subtitles').addEventListener('change', (e) => { if (e.target.checked) { if (running) startSubs(); } else { rec?.stop(); rec = null; $('subs').hidden = true; } });
+
+  // ---------- Lip reading (experimental helper running on this Mac, see lipread/README.md) ----------
+  let lipES = null;
+  const lipState = (t) => { $('lipState').textContent = t; };
+  function startLip() {
+    if (lipES) return;
+    lipState('connecting…');
+    lipES = new EventSource('http://localhost:8787/events');
+    lipES.addEventListener('state', (e) => {
+      const st = JSON.parse(e.data);
+      lipState(st.busy ? 'reading…' : st.speaking ? 'watching lips' : st.face ? 'ready' : 'no face');
+    });
+    lipES.addEventListener('text', (e) => {
+      const { text } = JSON.parse(e.data);
+      const who = speakerName();
+      $('subs').innerHTML = `<i>Lip-read${who ? ', ' + esc(who) : ''}:</i> ${esc(text)}`;
+      $('subs').hidden = false;
+      clearTimeout(subsTimer);
+      subsTimer = setTimeout(() => { $('subs').hidden = true; }, 6000);
+      log(`Lip-read${who ? ' (' + esc(who) + ')' : ''}: ${esc(text)}`);
+    });
+    lipES.onerror = () => lipState('helper not running on this computer');
+  }
+  $('lipread').addEventListener('change', (e) => {
+    if (e.target.checked) startLip();
+    else { lipES?.close(); lipES = null; lipState(''); }
+  });
+  if ($('lipread').checked) startLip();
 
   // ---------- Watch mode: alerts through ntfy.sh (push to phone, optional email) ----------
   let lastAlert = 0, wakeLock = null;

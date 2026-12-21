@@ -11,6 +11,7 @@ Runs entirely in the browser. Video never leaves the device; only optional phone
 - **Tracking**: each object keeps a number while in view, and is marked Moving or Still.
 - **Faces**: a new face is asked for a name; known people are greeted (on screen and spoken). Faces are stored only in this browser (localStorage). Manage them under "People I know".
 - **Subtitles**: uses the microphone and the browser's speech recognition. Mouth movement from face landmarks shows *who* is speaking. This is not lip reading.
+- **Lip reading (experimental)**: a helper on the Mac reads lips from video only and sends subtitles to the app. See `lipread/README.md`.
 - **Surveillance**: tick it under the video. Unknown faces raise a silent on-screen "Unknown person detected" alarm. Optional phone/email alerts with a photo through the free ntfy app.
 - **Camera**: requests the full 4:3 sensor and the widest zoom; mirror is off by default except for front cameras and is remembered per camera.
 
