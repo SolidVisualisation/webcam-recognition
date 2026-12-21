@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webcam object recognition</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--panel:light-dark(#bfe3ee,#13303c);--ink:light-dark(#13242e,#e8f1f4);--muted:light-dark(#4a5d68,#9fb6c0);--line:light-dark(#a8551b,#c77a3e);--acc:#d6127e}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif;overflow-x:clip}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px clamp(16px,3vw,32px)}
+h1{font-size:clamp(24px,3.4vw,36px);font-weight:800;line-height:1.05;margin:0}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;padding:0 clamp(16px,3vw,32px) 24px;max-width:1500px;margin:0 auto}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+.stage{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.mirror video{transform:scaleX(-1)}
+.idle{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#e8f1f4;padding:24px;gap:10px}
+.idle p{margin:0;max-width:44ch;color:#9fb6c0}
+.warn{position:absolute;left:10px;right:10px;bottom:10px;background:#fff3cd;color:#13242e;border-left:6px solid #d6127e;padding:10px 14px;border-radius:6px;font-size:15px}
+.warn ul{list-style:disc;padding-left:20px;margin:6px 0 0}
+.hud{position:absolute;left:10px;top:10px;background:rgba(13,28,36,.75);color:#e8f1f4;font-size:13px;padding:4px 10px;border-radius:6px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
+button,select{font:inherit;font-size:16px;min-height:44px;padding:0 16px;border-radius:8px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+label{display:flex;align-items:center;gap:8px;font-size:15px}
+input[type=range]{width:120px;accent-color:var(--acc)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
+aside{display:flex;flex-direction:column;gap:16px}
+section{background:var(--panel);border-radius:10px;padding:14px 16px}
+h2{font-size:17px;margin:0 0 8px;font-weight:800}
+.count{color:var(--acc)}
+ul{list-style:none;margin:0;padding:0}
+#objects li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid color-mix(in srgb,var(--ink) 15%,transparent)}
+#objects li.empty{display:block}
+#objects li:last-child{border:0}
+.dot{width:14px;height:14px;border-radius:50%}
+.name{font-weight:600}
+.meta{font-size:13px;color:var(--muted)}
+.tag{font-size:13px;padding:2px 8px;border-radius:99px;border:1px solid currentColor}
+.tag.mv{color:var(--acc);font-weight:600}
+#log{max-height:260px;overflow-y:auto;font-size:14px}
+#log li{padding:3px 0}
+#log time{color:var(--muted);margin-right:6px}
+.empty{color:var(--muted);font-size:14px}
+.note{font-size:13px;color:var(--muted);margin:10px 0 0}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>What the camera sees</h1>
+  <span id="status" class="meta">Camera off</span>
+</header>
+<main>
+  <div>
+    <div class="stage mirror" id="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+      <div class="idle" id="idle">
+        <strong style="font-size:22px">Point your webcam at the room</strong>
+        <p>Every object it recognises gets a box, a number that stays with it while it is in view, and a moving or still label.</p>
+        <div><button class="go" id="start">Start camera</button></div>
+      </div>
+      <div class="hud" id="hud" hidden></div>
+      <div class="warn" id="warn" role="alert" hidden></div>
+    </div>
+    <div class="bar">
+      <select id="camera" aria-label="Camera"><option value="">Default camera</option></select>
+      <select id="model" aria-label="Model">
+        <option value="lite_mobilenet_v2">Fast model</option>
+        <option value="mobilenet_v2">Accurate model</option>
+      </select>
+      <label>Confidence <input type="range" id="minScore" min="20" max="90" value="50"> <span id="minScoreV">50%</span></label>
+      <label><input type="checkbox" id="trails" checked> Trails</label>
+      <label><input type="checkbox" id="mirror" checked> Mirror</label>
+      <button id="pause" disabled>Pause</button>
+      <button id="restart" hidden>Restart camera</button>
+    </div>
+    <p class="note">Runs entirely in your browser: video never leaves this computer. Recognises the 80 everyday object types of the COCO dataset (people, cups, phones, chairs, bottles, laptops, pets and so on).</p>
+  </div>
+  <aside>
+    <section>
+      <h2>In view now <span class="count" id="count">0</span></h2>
+      <ul id="objects"><li class="empty">Nothing yet</li></ul>
+    </section>
+    <section>
+      <h2>Activity</h2>
+      <ul id="log"><li class="empty">Appearances and departures show here</li></ul>
+    </section>
+  </aside>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+// TRACKER START
+// Multi-object tracker: keeps a stable id for each object across frames.
+// Matches new detections to existing tracks by label + box overlap (IoU) and
+// centre distance, smooths the boxes, and decides whether each object is
+// moving or still. Works in the browser (window.Tracker) and in Node (tests).
+(function (root) {
+  'use strict';
+
+  function iou(a, b) {
+    const x1 = Math.max(a[0], b[0]);
+    const y1 = Math.max(a[1], b[1]);
+    const x2 = Math.min(a[0] + a[2], b[0] + b[2]);
+    const y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+    const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+    const union = a[2] * a[3] + b[2] * b[3] - inter;
+    return union > 0 ? inter / union : 0;
+  }
+
+  function centre(b) {
+    return [b[0] + b[2] / 2, b[1] + b[3] / 2];
+  }
+
+  class Tracker {
+    constructor(opts = {}) {
+      this.minIou = opts.minIou ?? 0.15;          // overlap needed to match
+      this.maxJump = opts.maxJump ?? 0.6;         // or centre within 0.6 x box size
+      this.maxMissedMs = opts.maxMissedMs ?? 1200; // keep a lost track this long
+      this.confirmHits = opts.confirmHits ?? 3;   // frames before a track is shown
+      this.smooth = opts.smooth ?? 0.35;          // box smoothing (0 = none)
+      this.moveSpeed = opts.moveSpeed ?? 0.2;     // box sizes per second = moving
+      this.moveWindowMs = opts.moveWindowMs ?? 700; // measure motion over this span
+      this.nextId = 1;
+      this.tracks = [];
+    }
+
+    // detections: [{label, score, bbox:[x,y,w,h]}], now: ms timestamp.
+    // Returns {tracks, appeared, left}: confirmed tracks, plus tracks that were
+    // just confirmed or just dropped this frame (for the event log).
+    update(detections, now) {
+      const pairs = [];
+      for (let t = 0; t < this.tracks.length; t++) {
+        const tr = this.tracks[t];
+        for (let d = 0; d < detections.length; d++) {
+          const det = detections[d];
+          if (det.label !== tr.label) continue;
+          const o = iou(tr.bbox, det.bbox);
+          const [cx, cy] = centre(tr.bbox);
+          const [dx, dy] = centre(det.bbox);
+          const size = Math.max(tr.bbox[2], tr.bbox[3], 1);
+          const dist = Math.hypot(cx - dx, cy - dy) / size;
+          if (o >= this.minIou || dist <= this.maxJump) {
+            pairs.push({ t, d, cost: (1 - o) + dist });
+          }
+        }
+      }
+      pairs.sort((a, b) => a.cost - b.cost);
+
+      const usedT = new Set();
+      const usedD = new Set();
+      const appeared = [];
+      for (const p of pairs) {
+        if (usedT.has(p.t) || usedD.has(p.d)) continue;
+        usedT.add(p.t);
+        usedD.add(p.d);
+        const tr = this.tracks[p.t];
+        const det = detections[p.d];
+        this._step(tr, det, now);
+        if (!tr.confirmed && tr.hits >= this.confirmHits) {
+          tr.confirmed = true;
+          appeared.push(tr);
+        }
+      }
+
+      for (let d = 0; d < detections.length; d++) {
+        if (usedD.has(d)) continue;
+        const det = detections[d];
+        const tr = {
+          id: this.nextId++,
+          label: det.label,
+          score: det.score,
+          bbox: det.bbox.slice(),
+          firstSeen: now,
+          lastSeen: now,
+          hits: 1,
+          confirmed: this.confirmHits <= 1,
+          speed: 0,
+          moving: false,
+          trail: [centre(det.bbox)],
+          history: [[...centre(det.bbox), now]],
+        };
+        if (tr.confirmed) appeared.push(tr);
+        this.tracks.push(tr);
+      }
+
+      const left = [];
+      this.tracks = this.tracks.filter((tr) => {
+        const keep = now - tr.lastSeen <= this.maxMissedMs;
+        if (!keep && tr.confirmed) left.push(tr);
+        return keep;
+      });
+
+      for (const tr of this.tracks) tr.visible = tr.lastSeen === now;
+      return { tracks: this.tracks.filter((t) => t.confirmed), appeared, left };
+    }
+
+    _step(tr, det, now) {
+      const k = this.smooth;
+      tr.bbox = tr.bbox.map((v, i) => v * k + det.bbox[i] * (1 - k));
+      const cur = centre(tr.bbox);
+      // Motion is measured over a time window rather than frame to frame, so
+      // the jitter of a still object's box cancels out but real travel adds up.
+      const raw = centre(det.bbox);
+      tr.history.push([raw[0], raw[1], now]);
+      while (tr.history.length > 2 && now - tr.history[1][2] >= this.moveWindowMs) tr.history.shift();
+      const [ox, oy, ot] = tr.history[0];
+      const span = (now - ot) / 1000;
+      if (span >= this.moveWindowMs / 2000) {
+        const size = Math.max(tr.bbox[2], tr.bbox[3], 1);
+        tr.speed = Math.hypot(raw[0] - ox, raw[1] - oy) / size / span;
+        tr.moving = tr.speed > this.moveSpeed;
+      }
+      tr.score = det.score;
+      tr.lastSeen = now;
+      tr.hits++;
+      tr.trail.push(cur);
+      if (tr.trail.length > 30) tr.trail.shift();
+    }
+
+    reset() {
+      this.tracks = [];
+      this.nextId = 1;
+    }
+  }
+
+  Tracker.iou = iou;
+  if (typeof module !== 'undefined' && module.exports) module.exports = Tracker;
+  else root.Tracker = Tracker;
+})(typeof window !== 'undefined' ? window : globalThis);
+// TRACKER END
+</script>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
+  const tracker = new Tracker();
+  let model = null, modelName = '', stream = null, running = false, paused = false;
+  let lastFrame = performance.now(), fps = 0, tracks = [];
+
+  const palette = ['#d6127e', '#1f9bd1', '#f2a900', '#2bb673', '#8e5cf7', '#ff6b35', '#00b3a4', '#e84a5f'];
+  const colours = {};
+  const colourFor = (label) => colours[label] ??= palette[Object.keys(colours).length % palette.length];
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const secs = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; };
+  const setStatus = (t) => { $('status').textContent = t; };
+
+  async function loadModel() {
+    const want = $('model').value;
+    if (model && modelName === want) return;
+    setStatus('Loading model…');
+    model = await cocoSsd.load({ base: want });
+    modelName = want;
+  }
+
+  async function listCameras() {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const sel = $('camera'), cur = sel.value;
+    sel.innerHTML = devs.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Camera ' + (i + 1))}</option>`).join('');
+    if (cur) sel.value = cur;
+  }
+
+  async function startCamera() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatus('This browser cannot reach a camera. Open the page in Chrome, Edge or Firefox.');
+      return;
+    }
+    $('start').disabled = true;
+    try {
+      stream?.getTracks().forEach((t) => t.stop());
+      const id = $('camera').value;
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: id ? { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      $('stage').style.aspectRatio = `${video.videoWidth}/${video.videoHeight}`;
+      await listCameras();
+      const track = stream.getVideoTracks()[0];
+      const set = track.getSettings();
+      if (set.deviceId) $('camera').value = set.deviceId;
+      // Mirror the front camera only; a rear camera should look the right way round.
+      if (set.facingMode) { $('mirror').checked = set.facingMode !== 'environment'; $('stage').classList.toggle('mirror', $('mirror').checked); }
+      camName = track.label || 'camera';
+      track.onended = () => showWarn(`<b>${esc(camName)} stopped sending video.</b> It may have been unplugged or taken by another app. Pick it again in the camera list.`);
+      setTimeout(checkPicture, 2500);
+      await loadModel();
+      $('idle').hidden = true;
+      $('hud').hidden = false;
+      $('pause').disabled = false;
+      $('restart').hidden = false;
+      setStatus('Watching');
+      if (!running) { running = true; loop(); }
+    } catch (e) {
+      const why = {
+        NotAllowedError: 'Camera permission was refused. Click the camera icon in the address bar, allow it, and press Start camera again.',
+        NotReadableError: 'The camera is busy or blocked. Close other apps that use it (Zoom, Teams, Skype, the Camera app, other browser tabs) and press Start camera again.',
+        NotFoundError: 'No camera was found. Check it is plugged in, then press Start camera again.',
+        OverconstrainedError: 'That camera could not start. Pick another one in the camera list.',
+      }[e.name] || 'Could not start the camera: ' + e.message;
+      setStatus(why);
+      showWarn(esc(why));
+      $('start').disabled = false;
+    }
+  }
+
+  let camName = '';
+  const showWarn = (html) => { $('warn').innerHTML = html; $('warn').hidden = false; };
+
+  // Looks at the actual pixels: a camera can "work" but send only black frames
+  // (privacy shutter, lens cover, a virtual camera, or the wrong device).
+  function checkPicture() {
+    $('warn').hidden = true;
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) {
+      showWarn(`<b>${esc(camName)} is connected but sends no video.</b><ul><li>Close other apps that use the camera and press Restart camera.</li><li>Try another camera in the list.</li></ul>`);
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 48;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(video, 0, 0, 64, 48);
+    const px = g.getImageData(0, 0, 64, 48).data;
+    let sum = 0, sq = 0;
+    for (let i = 0; i < px.length; i += 4) { const v = (px[i] + px[i + 1] + px[i + 2]) / 3; sum += v; sq += v * v; }
+    const n = px.length / 4, mean = sum / n, sd = Math.sqrt(Math.max(sq / n - mean * mean, 0));
+    const others = $('camera').options.length > 1;
+    if (mean < 12) {
+      showWarn(`<b>${esc(camName)} is sending a black picture.</b><ul>
+        <li>Open the camera's privacy shutter or remove any lens cover. Some laptops have a camera key (often F8 or F10) or a switch on the side.</li>
+        ${others ? '<li>You have more than one camera: pick another in the camera list. Virtual cameras (OBS, Snap Camera, NVIDIA Broadcast) are often black.</li>' : ''}
+        <li>Close other apps using the camera, then press Restart camera.</li>
+        <li>Windows: Settings, Privacy, Camera, and allow desktop apps and your browser.</li></ul>`);
+    } else if (sd < 4) {
+      showWarn(`<b>${esc(camName)} is sending a flat, single-colour picture.</b> This is usually a covered lens or a virtual camera. ${others ? 'Try another camera in the list.' : ''}`);
+    }
+  }
+
+  const log = (html) => {
+    const ul = $('log');
+    ul.querySelector('.empty')?.remove();
+    const li = document.createElement('li');
+    li.innerHTML = `<time>${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>${html}`;
+    ul.prepend(li);
+    while (ul.children.length > 100) ul.lastChild.remove();
+  };
+
+  async function loop() {
+    if (!running) return;
+    if (!paused && model && video.readyState >= 2) {
+      const minScore = $('minScore').value / 100;
+      const preds = await model.detect(video, 30, minScore);
+      const now = performance.now();
+      const r = tracker.update(preds.map((p) => ({ label: p.class, score: p.score, bbox: p.bbox })), now);
+      tracks = r.tracks;
+      r.appeared.forEach((t) => log(`<b>#${t.id} ${esc(t.label)}</b> appeared`));
+      r.left.forEach((t) => log(`#${t.id} ${esc(t.label)} left after ${secs(t.lastSeen - t.firstSeen)}`));
+      fps = fps * 0.9 + (1000 / Math.max(now - lastFrame, 1)) * 0.1;
+      lastFrame = now;
+      draw(now);
+      renderList(now);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  function draw(now) {
+    const W = canvas.width, mirror = $('mirror').checked;
+    const mx = (x) => (mirror ? W - x : x);
+    ctx.clearRect(0, 0, W, canvas.height);
+    const lw = Math.max(2, W / 400), fs = Math.max(14, Math.round(W / 50));
+    ctx.font = `600 ${fs}px Overpass, system-ui, sans-serif`;
+    for (const t of tracks) {
+      const c = colourFor(t.label);
+      const [x, y, w, h] = t.bbox;
+      const left = mirror ? W - x - w : x;
+      ctx.globalAlpha = t.visible ? 1 : 0.4;
+      if ($('trails').checked && t.trail.length > 1) {
+        ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.beginPath();
+        t.trail.forEach(([px, py], i) => (i ? ctx.lineTo(mx(px), py) : ctx.moveTo(mx(px), py)));
+        ctx.stroke();
+      }
+      ctx.strokeStyle = c; ctx.lineWidth = t.moving ? lw * 2 : lw;
+      ctx.setLineDash(t.moving ? [] : [lw * 4, lw * 3]);
+      ctx.strokeRect(left, y, w, h);
+      ctx.setLineDash([]);
+      const text = `#${t.id} ${t.label} ${Math.round(t.score * 100)}%${t.moving ? '  moving' : ''}`;
+      const tw = ctx.measureText(text).width + fs * 0.8, th = fs * 1.5;
+      const ty = y > th ? y - th : y;
+      ctx.fillStyle = c; ctx.fillRect(left, ty, tw, th);
+      ctx.fillStyle = '#fff'; ctx.fillText(text, left + fs * 0.4, ty + fs * 1.1);
+    }
+    ctx.globalAlpha = 1;
+    $('hud').textContent = `${tracks.length} object${tracks.length === 1 ? '' : 's'} · ${fps.toFixed(0)} fps`;
+  }
+
+  function renderList(now) {
+    $('count').textContent = tracks.length;
+    $('objects').innerHTML = tracks.length
+      ? tracks.slice().sort((a, b) => a.id - b.id).map((t) => `<li>
+          <span class="dot" style="background:${colourFor(t.label)}"></span>
+          <span><span class="name">#${t.id} ${esc(t.label)}</span><br><span class="meta">${Math.round(t.score * 100)}% sure · in view ${secs(now - t.firstSeen)}</span></span>
+          <span class="tag ${t.moving ? 'mv' : ''}">${t.moving ? 'Moving' : 'Still'}</span></li>`).join('')
+      : '<li class="empty">Nothing recognised right now</li>';
+  }
+
+  $('start').addEventListener('click', startCamera);
+  $('restart').addEventListener('click', () => { tracker.reset(); startCamera(); });
+  $('camera').addEventListener('change', () => { if (stream) { tracker.reset(); startCamera(); } });
+  $('model').addEventListener('change', async () => { if (stream) { await loadModel(); setStatus('Watching'); } });
+  $('minScore').addEventListener('input', (e) => { $('minScoreV').textContent = e.target.value + '%'; });
+  $('mirror').addEventListener('change', (e) => $('stage').classList.toggle('mirror', e.target.checked));
+  $('pause').addEventListener('click', () => {
+    paused = !paused;
+    $('pause').textContent = paused ? 'Resume' : 'Pause';
+    paused ? video.pause() : video.play();
+    setStatus(paused ? 'Paused' : 'Watching');
+  });
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    const msg = 'This page can\'t use the camera from here. On iPhone and iPad, open it from its https:// web link in Safari or Chrome, not from the Files app or a preview.';
+    setStatus('Camera unavailable');
+    $('idle').querySelector('p').textContent = msg;
+    $('start').disabled = true;
+  } else if (typeof cocoSsd === 'undefined') setStatus('Could not load the recognition library. Check your internet connection.');
+}
+</script>
+</body>
+</html>
