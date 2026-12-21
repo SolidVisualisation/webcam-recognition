@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Webcam object recognition</title>
+<meta name="description" content="Live webcam app that recognises and tracks around 600 kinds of object, learns people's faces and greets them by name. Runs fully in the browser.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
@@ -48,6 +49,26 @@ ul{list-style:none;margin:0;padding:0}
 #log time{color:var(--muted);margin-right:6px}
 .empty{color:var(--muted);font-size:14px}
 .note{font-size:13px;color:var(--muted);margin:10px 0 0}
+.ask{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(340px,92%);background:var(--bg);color:var(--ink);border-radius:12px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.5);display:grid;gap:10px;justify-items:center;text-align:center}
+.ask img{width:96px;height:96px;border-radius:50%;object-fit:cover;border:3px solid var(--acc)}
+.ask strong{font-size:19px}
+.ask form{display:grid;gap:8px;width:100%}
+.ask input{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border-radius:8px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);width:100%}
+.ask .row{display:flex;gap:8px}.ask .row button{flex:1}
+.hello{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:var(--acc);color:#fff;font-weight:800;font-size:clamp(18px,3vw,26px);padding:8px 20px;border-radius:99px;white-space:nowrap;max-width:94%;overflow:hidden;text-overflow:ellipsis}
+#people li{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px 0}
+#people li.empty{display:block}
+#people img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#0003}
+#people button{min-height:36px;padding:0 10px;font-size:14px}
+.subs{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);max-width:92%;background:rgba(0,0,0,.78);color:#fff;font-size:clamp(17px,2.6vw,24px);line-height:1.3;padding:6px 14px;border-radius:6px;text-align:center}
+.subs b{color:#ffd23f}
+.alarm{position:absolute;inset:0;border:8px solid #e0122b;display:grid;align-content:start;justify-items:center;padding-top:56px;pointer-events:none}
+.alarm span{background:#e0122b;color:#fff;font-weight:800;font-size:clamp(20px,3.4vw,32px);padding:8px 22px;border-radius:8px;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.alarm span{animation:none}}
+#watch form{display:grid;gap:10px}
+#watch input[type=text],#watch input[type=email],#watch select{font:inherit;font-size:16px;min-height:44px;padding:0 10px;border-radius:8px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);width:100%}
+#watch .on{color:var(--acc);font-weight:800}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -68,25 +89,62 @@ ul{list-style:none;margin:0;padding:0}
       </div>
       <div class="hud" id="hud" hidden></div>
       <div class="warn" id="warn" role="alert" hidden></div>
+      <div class="hello" id="hello" role="status" hidden></div>
+      <div class="subs" id="subs" aria-live="polite" hidden></div>
+      <div class="alarm" id="alarm" role="alert" hidden><span>Unknown person detected</span></div>
+      <div class="ask" id="ask" hidden>
+        <img id="askFace" alt="Face the camera can see">
+        <strong>I don't know you yet</strong>
+        <form id="askForm">
+          <input id="askName" autocomplete="off" placeholder="What's your name?" maxlength="40" aria-label="Your name">
+          <div class="row"><button type="submit" class="go">Save</button><button type="button" id="askSkip">Not now</button></div>
+        </form>
+      </div>
     </div>
     <div class="bar">
       <select id="camera" aria-label="Camera"><option value="">Default camera</option></select>
-      <select id="model" aria-label="Model">
-        <option value="lite_mobilenet_v2">Fast model</option>
-        <option value="mobilenet_v2">Accurate model</option>
+      <select id="model" aria-label="Object model">
+        <option value="yoloe-11s-home">Model: YOLOE, 1,250 types (most objects)</option>
+        <option value="yolov8s-oiv7">Model: Open Images, 600 types (steadier)</option>
+        <option value="yolov8n-oiv7">Model: Open Images, 600 types (fastest)</option>
       </select>
       <label>Confidence <input type="range" id="minScore" min="20" max="90" value="50"> <span id="minScoreV">50%</span></label>
       <label><input type="checkbox" id="trails" checked> Trails</label>
       <label><input type="checkbox" id="mirror" checked> Mirror</label>
+      <label><input type="checkbox" id="faces" checked> Faces</label>
+      <label><input type="checkbox" id="watchOn"> Surveillance</label>
+      <label><input type="checkbox" id="speak" checked> Speak greetings</label>
+      <label><input type="checkbox" id="subtitles"> Subtitles</label>
+      <label class="zoom" id="zoomBox" hidden>Zoom <input type="range" id="zoom" step="0.1"></label>
       <button id="pause" disabled>Pause</button>
       <button id="restart" hidden>Restart camera</button>
     </div>
-    <p class="note">Runs entirely in your browser: video never leaves this computer. Recognises the 80 everyday object types of the COCO dataset (people, cups, phones, chairs, bottles, laptops, pets and so on).</p>
+    <p class="note" id="modelInfo" style="font-weight:600;color:var(--ink)">Object model: loads when you start the camera</p>
+    <p class="note">Runs entirely in your browser: video never leaves this computer. The default model, YOLOE, is open-vocabulary: it was given a list of about 1,250 things (the LVIS list plus household items like robot vacuum, ukulele, Mac mini, vase). It knows more, but guesses wrong more often. The Open Images models know 600 types and are steadier. Faces you name are remembered only in this browser on this device.</p>
   </div>
   <aside>
     <section>
       <h2>In view now <span class="count" id="count">0</span></h2>
       <ul id="objects"><li class="empty">Nothing yet</li></ul>
+    </section>
+    <section>
+      <h2>People I know <span class="count" id="pcount">0</span></h2>
+      <ul id="people"><li class="empty">Nobody yet. When a new face appears I'll ask for its name.</li></ul>
+    </section>
+    <section id="watch">
+      <h2>Surveillance <span id="watchState" class="meta"></span></h2>
+      <form id="watchForm">
+        <p class="note" style="margin:0">Tick Surveillance under the video. Save your own face first: any face it doesn't know then raises an on-screen alarm.</p>
+        <label><input type="checkbox" id="phoneOn"> Also send alerts to my phone</label>
+        <label for="who" style="display:block">Who should trigger it
+          <select id="who"><option value="unknown">Only people I don't know</option><option value="any">Anyone</option></select></label>
+        <label for="topic" style="display:block">ntfy topic (alerts to your phone)
+          <input type="text" id="topic" autocomplete="off" spellcheck="false"></label>
+        <label for="email" style="display:block">Also email (optional)
+          <input type="email" id="email" autocomplete="email" placeholder="you@example.com"></label>
+        <button type="button" id="testAlert">Send a test alert</button>
+        <p class="note" style="margin:0">Install the free <a href="https://ntfy.sh/" target="_blank" rel="noopener">ntfy</a> app and subscribe to the topic above. Alerts include a photo and come at most once every 2 minutes. Keep this page open and the screen on.</p>
+      </form>
     </section>
     <section>
       <h2>Activity</h2>
@@ -95,8 +153,8 @@ ul{list-style:none;margin:0;padding:0}
   </aside>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
 <script>
 // TRACKER START
 // Multi-object tracker: keeps a stable id for each object across frames.
@@ -134,6 +192,7 @@ ul{list-style:none;margin:0;padding:0}
     }
 
     // detections: [{label, score, bbox:[x,y,w,h]}], now: ms timestamp.
+    // Each detection gets .trackId set to the track it was matched to.
     // Returns {tracks, appeared, left}: confirmed tracks, plus tracks that were
     // just confirmed or just dropped this frame (for the event log).
     update(detections, now) {
@@ -142,14 +201,16 @@ ul{list-style:none;margin:0;padding:0}
         const tr = this.tracks[t];
         for (let d = 0; d < detections.length; d++) {
           const det = detections[d];
-          if (det.label !== tr.label) continue;
           const o = iou(tr.bbox, det.bbox);
           const [cx, cy] = centre(tr.bbox);
           const [dx, dy] = centre(det.bbox);
           const size = Math.max(tr.bbox[2], tr.bbox[3], 1);
           const dist = Math.hypot(cx - dx, cy - dy) / size;
-          if (o >= this.minIou || dist <= this.maxJump) {
-            pairs.push({ t, d, cost: (1 - o) + dist });
+          if (det.label === tr.label) {
+            if (o >= this.minIou || dist <= this.maxJump) pairs.push({ t, d, cost: (1 - o) + dist });
+          } else if (o >= 0.5) {
+            // Same place, different name (e.g. "Bottle" then "Drink"): same object.
+            pairs.push({ t, d, cost: (1 - o) + dist + 0.5 });
           }
         }
       }
@@ -177,6 +238,7 @@ ul{list-style:none;margin:0;padding:0}
         const tr = {
           id: this.nextId++,
           label: det.label,
+          votes: { [det.label]: det.score },
           score: det.score,
           bbox: det.bbox.slice(),
           firstSeen: now,
@@ -189,6 +251,7 @@ ul{list-style:none;margin:0;padding:0}
           history: [[...centre(det.bbox), now]],
         };
         if (tr.confirmed) appeared.push(tr);
+        det.trackId = tr.id;
         this.tracks.push(tr);
       }
 
@@ -219,6 +282,10 @@ ul{list-style:none;margin:0;padding:0}
         tr.speed = Math.hypot(raw[0] - ox, raw[1] - oy) / size / span;
         tr.moving = tr.speed > this.moveSpeed;
       }
+      // The name shown is the one with the most confidence over time.
+      tr.votes[det.label] = (tr.votes[det.label] || 0) + det.score;
+      tr.label = Object.keys(tr.votes).reduce((a, b) => (tr.votes[a] >= tr.votes[b] ? a : b));
+      det.trackId = tr.id;
       tr.score = det.score;
       tr.lastSeen = now;
       tr.hits++;
@@ -238,221 +305,6 @@ ul{list-style:none;margin:0;padding:0}
 })(typeof window !== 'undefined' ? window : globalThis);
 // TRACKER END
 </script>
-<script>
-{
-  const $ = (id) => document.getElementById(id);
-  const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
-  const tracker = new Tracker();
-  let model = null, modelName = '', stream = null, running = false, paused = false;
-  let lastFrame = performance.now(), fps = 0, tracks = [];
-
-  const palette = ['#d6127e', '#1f9bd1', '#f2a900', '#2bb673', '#8e5cf7', '#ff6b35', '#00b3a4', '#e84a5f'];
-  const colours = {};
-  const colourFor = (label) => colours[label] ??= palette[Object.keys(colours).length % palette.length];
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const secs = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; };
-  const setStatus = (t) => { $('status').textContent = t; };
-
-  async function loadModel() {
-    const want = $('model').value;
-    if (model && modelName === want) return;
-    setStatus('Loading model…');
-    model = await cocoSsd.load({ base: want });
-    modelName = want;
-  }
-
-  async function listCameras() {
-    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
-    const sel = $('camera'), cur = sel.value;
-    sel.innerHTML = devs.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Camera ' + (i + 1))}</option>`).join('');
-    if (cur) sel.value = cur;
-  }
-
-  async function startCamera() {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setStatus('This browser cannot reach a camera. Open the page in Chrome, Edge or Firefox.');
-      return;
-    }
-    $('start').disabled = true;
-    try {
-      stream?.getTracks().forEach((t) => t.stop());
-      const id = $('camera').value;
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: id ? { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
-      video.srcObject = stream;
-      await new Promise((ok) => (video.readyState >= 1 ? ok() : video.addEventListener('loadedmetadata', ok, { once: true })));
-      await video.play();
-      fitCanvas();
-      await listCameras();
-      const track = stream.getVideoTracks()[0];
-      const set = track.getSettings();
-      if (set.deviceId) $('camera').value = set.deviceId;
-      // Mirror the front camera only; a rear camera should look the right way round.
-      if (set.facingMode) { $('mirror').checked = set.facingMode !== 'environment'; $('stage').classList.toggle('mirror', $('mirror').checked); }
-      camName = track.label || 'camera';
-      track.onended = () => showWarn(`<b>${esc(camName)} stopped sending video.</b> It may have been unplugged or taken by another app. Pick it again in the camera list.`);
-      setTimeout(checkPicture, 2500);
-      await loadModel();
-      $('idle').hidden = true;
-      $('hud').hidden = false;
-      $('pause').disabled = false;
-      $('restart').hidden = false;
-      setStatus('Watching');
-      if (!running) { running = true; loop(); }
-    } catch (e) {
-      const why = {
-        NotAllowedError: 'Camera permission was refused. Click the camera icon in the address bar, allow it, and press Start camera again.',
-        NotReadableError: 'The camera is busy or blocked. Close other apps that use it (Zoom, Teams, Skype, the Camera app, other browser tabs) and press Start camera again.',
-        NotFoundError: 'No camera was found. Check it is plugged in, then press Start camera again.',
-        OverconstrainedError: 'That camera could not start. Pick another one in the camera list.',
-      }[e.name] || 'Could not start the camera: ' + e.message;
-      setStatus(why);
-      showWarn(esc(why));
-      $('start').disabled = false;
-    }
-  }
-
-  let camName = '';
-  // Size the drawing canvas to the camera's real resolution (it can change, e.g. phone rotation).
-  function fitCanvas() {
-    const w = video.videoWidth, h = video.videoHeight;
-    if (!w || !h || (canvas.width === w && canvas.height === h)) return;
-    canvas.width = w; canvas.height = h;
-    $('stage').style.aspectRatio = `${w}/${h}`;
-  }
-  video.addEventListener('resize', fitCanvas);
-  const showWarn = (html) => { $('warn').innerHTML = html; $('warn').hidden = false; };
-
-  // Looks at the actual pixels: a camera can "work" but send only black frames
-  // (privacy shutter, lens cover, a virtual camera, or the wrong device).
-  function checkPicture() {
-    $('warn').hidden = true;
-    const w = video.videoWidth, h = video.videoHeight;
-    if (!w || !h) {
-      showWarn(`<b>${esc(camName)} is connected but sends no video.</b><ul><li>Close other apps that use the camera and press Restart camera.</li><li>Try another camera in the list.</li></ul>`);
-      return;
-    }
-    const c = document.createElement('canvas');
-    c.width = 64; c.height = 48;
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(video, 0, 0, 64, 48);
-    const px = g.getImageData(0, 0, 64, 48).data;
-    let sum = 0, sq = 0;
-    for (let i = 0; i < px.length; i += 4) { const v = (px[i] + px[i + 1] + px[i + 2]) / 3; sum += v; sq += v * v; }
-    const n = px.length / 4, mean = sum / n, sd = Math.sqrt(Math.max(sq / n - mean * mean, 0));
-    const others = $('camera').options.length > 1;
-    if (mean > 243 && sd < 8) {
-      showWarn(`<b>${esc(camName)} is sending an all-white picture.</b><ul>
-        <li>The camera may be pointed at a bright light or window, or still adjusting its exposure: wait a few seconds or turn it away from the light.</li>
-        ${others ? '<li>Try another camera in the list.</li>' : ''}
-        <li>Press Restart camera.</li></ul>`);
-    } else if (mean < 12) {
-      showWarn(`<b>${esc(camName)} is sending a black picture.</b><ul>
-        <li>Open the camera's privacy shutter or remove any lens cover. Some laptops have a camera key (often F8 or F10) or a switch on the side.</li>
-        ${others ? '<li>You have more than one camera: pick another in the camera list. Virtual cameras (OBS, Snap Camera, NVIDIA Broadcast) are often black.</li>' : ''}
-        <li>Close other apps using the camera, then press Restart camera.</li>
-        <li>Windows: Settings, Privacy, Camera, and allow desktop apps and your browser.</li></ul>`);
-    } else if (sd < 4) {
-      showWarn(`<b>${esc(camName)} is sending a flat, single-colour picture.</b> This is usually a covered lens or a virtual camera. ${others ? 'Try another camera in the list.' : ''}`);
-    }
-  }
-
-  const log = (html) => {
-    const ul = $('log');
-    ul.querySelector('.empty')?.remove();
-    const li = document.createElement('li');
-    li.innerHTML = `<time>${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>${html}`;
-    ul.prepend(li);
-    while (ul.children.length > 100) ul.lastChild.remove();
-  };
-
-  let busy = false;
-  function loop() {
-    if (!running) return;
-    if (!paused && video.readyState >= 2) {
-      fitCanvas();
-      draw(performance.now());
-      if (model && !busy) { busy = true; detect().finally(() => { busy = false; }); }
-    }
-    requestAnimationFrame(loop);
-  }
-
-  async function detect() {
-    {
-      const minScore = $('minScore').value / 100;
-      const preds = await model.detect(video, 30, minScore);
-      const now = performance.now();
-      const r = tracker.update(preds.map((p) => ({ label: p.class, score: p.score, bbox: p.bbox })), now);
-      tracks = r.tracks;
-      r.appeared.forEach((t) => log(`<b>#${t.id} ${esc(t.label)}</b> appeared`));
-      r.left.forEach((t) => log(`#${t.id} ${esc(t.label)} left after ${secs(t.lastSeen - t.firstSeen)}`));
-      fps = fps * 0.9 + (1000 / Math.max(now - lastFrame, 1)) * 0.1;
-      lastFrame = now;
-      renderList(now);
-    }
-  }
-
-  function draw(now) {
-    const W = canvas.width, mirror = $('mirror').checked;
-    const mx = (x) => (mirror ? W - x : x);
-    ctx.clearRect(0, 0, W, canvas.height);
-    const lw = Math.max(2, W / 400), fs = Math.max(14, Math.round(W / 50));
-    ctx.font = `600 ${fs}px Overpass, system-ui, sans-serif`;
-    for (const t of tracks) {
-      const c = colourFor(t.label);
-      const [x, y, w, h] = t.bbox;
-      const left = mirror ? W - x - w : x;
-      ctx.globalAlpha = t.visible ? 1 : 0.4;
-      if ($('trails').checked && t.trail.length > 1) {
-        ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.beginPath();
-        t.trail.forEach(([px, py], i) => (i ? ctx.lineTo(mx(px), py) : ctx.moveTo(mx(px), py)));
-        ctx.stroke();
-      }
-      ctx.strokeStyle = c; ctx.lineWidth = t.moving ? lw * 2 : lw;
-      ctx.setLineDash(t.moving ? [] : [lw * 4, lw * 3]);
-      ctx.strokeRect(left, y, w, h);
-      ctx.setLineDash([]);
-      const text = `#${t.id} ${t.label} ${Math.round(t.score * 100)}%${t.moving ? '  moving' : ''}`;
-      const tw = ctx.measureText(text).width + fs * 0.8, th = fs * 1.5;
-      const ty = y > th ? y - th : y;
-      ctx.fillStyle = c; ctx.fillRect(left, ty, tw, th);
-      ctx.fillStyle = '#fff'; ctx.fillText(text, left + fs * 0.4, ty + fs * 1.1);
-    }
-    ctx.globalAlpha = 1;
-    $('hud').textContent = `${tracks.length} object${tracks.length === 1 ? '' : 's'} · ${fps.toFixed(0)} fps · ${W}×${canvas.height}`;
-  }
-
-  function renderList(now) {
-    $('count').textContent = tracks.length;
-    $('objects').innerHTML = tracks.length
-      ? tracks.slice().sort((a, b) => a.id - b.id).map((t) => `<li>
-          <span class="dot" style="background:${colourFor(t.label)}"></span>
-          <span><span class="name">#${t.id} ${esc(t.label)}</span><br><span class="meta">${Math.round(t.score * 100)}% sure · in view ${secs(now - t.firstSeen)}</span></span>
-          <span class="tag ${t.moving ? 'mv' : ''}">${t.moving ? 'Moving' : 'Still'}</span></li>`).join('')
-      : '<li class="empty">Nothing recognised right now</li>';
-  }
-
-  $('start').addEventListener('click', startCamera);
-  $('restart').addEventListener('click', () => { tracker.reset(); startCamera(); });
-  $('camera').addEventListener('change', () => { if (stream) { tracker.reset(); startCamera(); } });
-  $('model').addEventListener('change', async () => { if (stream) { await loadModel(); setStatus('Watching'); } });
-  $('minScore').addEventListener('input', (e) => { $('minScoreV').textContent = e.target.value + '%'; });
-  $('mirror').addEventListener('change', (e) => $('stage').classList.toggle('mirror', e.target.checked));
-  $('pause').addEventListener('click', () => {
-    paused = !paused;
-    $('pause').textContent = paused ? 'Resume' : 'Pause';
-    paused ? video.pause() : video.play();
-    setStatus(paused ? 'Paused' : 'Watching');
-  });
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    const msg = 'This page can\'t use the camera from here. On iPhone and iPad, open it from its https:// web link in Safari or Chrome, not from the Files app or a preview.';
-    setStatus('Camera unavailable');
-    $('idle').querySelector('p').textContent = msg;
-    $('start').disabled = true;
-  } else if (typeof cocoSsd === 'undefined') setStatus('Could not load the recognition library. Check your internet connection.');
-}
-</script>
+<script src="app.js"></script>
 </body>
 </html>

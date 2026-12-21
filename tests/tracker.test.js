@@ -50,3 +50,12 @@ const t5 = new Tracker({ confirmHits: 1 });
 for (let i = 0; i < 40; i++) r = t5.update([{ label: 'cat', score: 0.9, bbox: [100 + i * 2.5, 100, 100, 100] }], i * 66);
 assert.strictEqual(r.tracks[0].moving, true, 'slow drift (~0.4 sizes/s) is moving');
 console.log('motion tests passed');
+// Label flicker on the same object keeps one id and settles on the stronger name
+const t6 = new Tracker({ confirmHits: 1 });
+for (let i = 0; i < 10; i++) r = t6.update([{ label: i % 3 ? 'Bottle' : 'Drink', score: 0.6, bbox: [50, 50, 40, 120] }], i * 100);
+assert.strictEqual(r.tracks.length, 1); assert.strictEqual(r.tracks[0].label, 'Bottle');
+// trackId is written back on detections
+const dets = [{ label: 'cup', score: 0.9, bbox: [0, 0, 10, 10] }];
+new Tracker({ confirmHits: 1 }).update(dets, 0);
+assert.strictEqual(dets[0].trackId, 1);
+console.log('label tests passed');
