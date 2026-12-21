@@ -282,10 +282,9 @@ ul{list-style:none;margin:0;padding:0}
         audio: false,
       });
       video.srcObject = stream;
+      await new Promise((ok) => (video.readyState >= 1 ? ok() : video.addEventListener('loadedmetadata', ok, { once: true })));
       await video.play();
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      $('stage').style.aspectRatio = `${video.videoWidth}/${video.videoHeight}`;
+      fitCanvas();
       await listCameras();
       const track = stream.getVideoTracks()[0];
       const set = track.getSettings();
@@ -316,6 +315,14 @@ ul{list-style:none;margin:0;padding:0}
   }
 
   let camName = '';
+  // Size the drawing canvas to the camera's real resolution (it can change, e.g. phone rotation).
+  function fitCanvas() {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h || (canvas.width === w && canvas.height === h)) return;
+    canvas.width = w; canvas.height = h;
+    $('stage').style.aspectRatio = `${w}/${h}`;
+  }
+  video.addEventListener('resize', fitCanvas);
   const showWarn = (html) => { $('warn').innerHTML = html; $('warn').hidden = false; };
 
   // Looks at the actual pixels: a camera can "work" but send only black frames
@@ -336,7 +343,12 @@ ul{list-style:none;margin:0;padding:0}
     for (let i = 0; i < px.length; i += 4) { const v = (px[i] + px[i + 1] + px[i + 2]) / 3; sum += v; sq += v * v; }
     const n = px.length / 4, mean = sum / n, sd = Math.sqrt(Math.max(sq / n - mean * mean, 0));
     const others = $('camera').options.length > 1;
-    if (mean < 12) {
+    if (mean > 243 && sd < 8) {
+      showWarn(`<b>${esc(camName)} is sending an all-white picture.</b><ul>
+        <li>The camera may be pointed at a bright light or window, or still adjusting its exposure: wait a few seconds or turn it away from the light.</li>
+        ${others ? '<li>Try another camera in the list.</li>' : ''}
+        <li>Press Restart camera.</li></ul>`);
+    } else if (mean < 12) {
       showWarn(`<b>${esc(camName)} is sending a black picture.</b><ul>
         <li>Open the camera's privacy shutter or remove any lens cover. Some laptops have a camera key (often F8 or F10) or a switch on the side.</li>
         ${others ? '<li>You have more than one camera: pick another in the camera list. Virtual cameras (OBS, Snap Camera, NVIDIA Broadcast) are often black.</li>' : ''}
@@ -356,9 +368,19 @@ ul{list-style:none;margin:0;padding:0}
     while (ul.children.length > 100) ul.lastChild.remove();
   };
 
-  async function loop() {
+  let busy = false;
+  function loop() {
     if (!running) return;
-    if (!paused && model && video.readyState >= 2) {
+    if (!paused && video.readyState >= 2) {
+      fitCanvas();
+      draw(performance.now());
+      if (model && !busy) { busy = true; detect().finally(() => { busy = false; }); }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  async function detect() {
+    {
       const minScore = $('minScore').value / 100;
       const preds = await model.detect(video, 30, minScore);
       const now = performance.now();
@@ -368,10 +390,8 @@ ul{list-style:none;margin:0;padding:0}
       r.left.forEach((t) => log(`#${t.id} ${esc(t.label)} left after ${secs(t.lastSeen - t.firstSeen)}`));
       fps = fps * 0.9 + (1000 / Math.max(now - lastFrame, 1)) * 0.1;
       lastFrame = now;
-      draw(now);
       renderList(now);
     }
-    requestAnimationFrame(loop);
   }
 
   function draw(now) {
@@ -401,7 +421,7 @@ ul{list-style:none;margin:0;padding:0}
       ctx.fillStyle = '#fff'; ctx.fillText(text, left + fs * 0.4, ty + fs * 1.1);
     }
     ctx.globalAlpha = 1;
-    $('hud').textContent = `${tracks.length} object${tracks.length === 1 ? '' : 's'} · ${fps.toFixed(0)} fps`;
+    $('hud').textContent = `${tracks.length} object${tracks.length === 1 ? '' : 's'} · ${fps.toFixed(0)} fps · ${W}×${canvas.height}`;
   }
 
   function renderList(now) {
